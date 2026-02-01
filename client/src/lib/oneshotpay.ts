@@ -268,6 +268,7 @@ export class OneShotPayClient {
       scheme: "exact",
       network: "base",
       payload: {
+        signature: sig.signature,
         authorization: {
           from: sig.from,
           to: sig.to,
@@ -279,7 +280,6 @@ export class OneShotPayClient {
         token: accept.asset,
         chainId: 8453,
       },
-      signature: sig.signature,
     };
 
     const paymentHeader = btoa(JSON.stringify(paymentPayload));
