@@ -77,7 +77,18 @@ export class OneShotPayClient {
 
     this.child.on(RPC_CALLBACK_EVENT, (data: string) => {
       try {
-        const result: IRPCWrapperReturn = JSON.parse(data);
+        const rawResult: IRPCWrapperReturn = JSON.parse(data);
+        let parsedResult = rawResult.result;
+        if (typeof parsedResult === "string") {
+          try {
+            parsedResult = JSON.parse(parsedResult);
+          } catch {
+          }
+        }
+        const result: IRPCWrapperReturn = {
+          ...rawResult,
+          result: parsedResult,
+        };
         const callback = this.rpcCallbacks.get(result.callbackNonce);
         if (callback) {
           this.rpcCallbacks.delete(result.callbackNonce);
@@ -101,7 +112,7 @@ export class OneShotPayClient {
   }
 
   private rpcCall<T>(
-    method: string,
+    eventName: string,
     params: object,
     requireInteraction = false
   ): Promise<T> {
@@ -112,12 +123,12 @@ export class OneShotPayClient {
         return;
       }
 
-      const nonce = ++this.rpcNonce;
-      console.log(`[rpcCall] Method: ${method}, nonce: ${nonce}, requireInteraction: ${requireInteraction}`);
+      const callbackNonce = ++this.rpcNonce;
+      console.log(`[rpcCall] Event: ${eventName}, nonce: ${callbackNonce}, requireInteraction: ${requireInteraction}`);
       console.log(`[rpcCall] Params:`, params);
 
-      this.rpcCallbacks.set(nonce, (result) => {
-        console.log(`[rpcCall] Callback received for nonce ${nonce}:`, result);
+      this.rpcCallbacks.set(callbackNonce, (result) => {
+        console.log(`[rpcCall] Callback received for nonce ${callbackNonce}:`, result);
         if (result.success) {
           resolve(result.result as T);
         } else {
@@ -132,17 +143,17 @@ export class OneShotPayClient {
       }
 
       const rpcPayload = JSON.stringify({
-        method,
+        eventName,
+        callbackNonce,
         params,
-        callbackNonce: nonce,
       });
       console.log("[rpcCall] Sending to iframe:", rpcPayload);
-      this.child.call("rpcCall", rpcPayload);
+      this.child.call(eventName, rpcPayload);
 
       setTimeout(() => {
-        if (this.rpcCallbacks.has(nonce)) {
-          console.error(`[rpcCall] Timeout for nonce ${nonce}`);
-          this.rpcCallbacks.delete(nonce);
+        if (this.rpcCallbacks.has(callbackNonce)) {
+          console.error(`[rpcCall] Timeout for nonce ${callbackNonce}`);
+          this.rpcCallbacks.delete(callbackNonce);
           reject(new Error("RPC call timeout"));
         }
       }, 120000);
