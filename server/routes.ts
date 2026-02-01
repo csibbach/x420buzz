@@ -54,11 +54,21 @@ export async function registerRoutes(
 
   products.forEach((product) => {
     app.get(`/api/purchase/${product.id}`, async (req: Request, res: Response) => {
-      const paymentPayload = (req as any).paymentPayload;
+      // Log all request properties to find where payment data is attached
+      console.log("[x420.buzz] Request headers:", JSON.stringify(req.headers, null, 2));
+      console.log("[x420.buzz] req.paymentPayload:", (req as any).paymentPayload);
+      console.log("[x420.buzz] req.payment:", (req as any).payment);
+      console.log("[x420.buzz] req.x402:", (req as any).x402);
+      
+      // Try different property names the middleware might use
+      const paymentPayload = (req as any).paymentPayload || (req as any).payment || (req as any).x402;
       
       if (!paymentPayload) {
+        console.log("[x420.buzz] No payment payload found on request");
         return res.status(500).json({ error: "Payment not processed correctly" });
       }
+      
+      console.log("[x420.buzz] Payment payload found:", JSON.stringify(paymentPayload, null, 2));
 
       const buyerAddress = paymentPayload.payload?.authorization?.from;
       
