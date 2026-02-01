@@ -84,7 +84,7 @@ export async function registerRoutes(
       return res.status(404).json({ error: "Product not found, man!" });
     }
 
-    const paymentHeader = req.headers["x-payment"] as string;
+    const paymentHeader = (req.headers["payment-signature"] || req.headers["x-payment"]) as string;
     
     if (!paymentHeader) {
       res.status(402);

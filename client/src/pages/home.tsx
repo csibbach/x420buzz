@@ -1,12 +1,13 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
-import { Loader2, Sparkles, Leaf, Zap, Wallet, ExternalLink, CheckCircle } from "lucide-react";
+import { Loader2, Sparkles, Leaf, Zap, Wallet, CheckCircle } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { OneShotPayClient, ELocale } from "@/lib/oneshotpay";
 import type { Product } from "@shared/schema";
 
 interface PurchaseResult {
@@ -31,6 +32,43 @@ export default function Home() {
   const [showWalletDialog, setShowWalletDialog] = useState(false);
   const [purchaseResult, setPurchaseResult] = useState<PurchaseResult | null>(null);
   const [showSuccessDialog, setShowSuccessDialog] = useState(false);
+  const [oneShotPayClient, setOneShotPayClient] = useState<OneShotPayClient | null>(null);
+  const [isOneShotPayReady, setIsOneShotPayReady] = useState(false);
+  const [walletStatus, setWalletStatus] = useState<{ isAuthenticated: boolean; accountAddress?: string } | null>(null);
+
+  useEffect(() => {
+    const initOneShotPay = async () => {
+      try {
+        let container = document.getElementById("oneshotpay-wallet");
+        if (!container) {
+          container = document.createElement("div");
+          container.id = "oneshotpay-wallet";
+          container.className = "hidden";
+          document.body.appendChild(container);
+        }
+
+        const client = new OneShotPayClient();
+        await client.initialize("oneshotpay-wallet", ["oneshotpay-iframe"], ELocale.English);
+        setOneShotPayClient(client);
+        setIsOneShotPayReady(true);
+
+        try {
+          const status = await client.getStatus();
+          setWalletStatus(status);
+          if (status.accountAddress) {
+            setWalletAddress(status.accountAddress);
+          }
+        } catch (e) {
+          console.log("Wallet status check failed:", e);
+        }
+      } catch (error) {
+        console.log("1ShotPay initialization failed, using fallback mode:", error);
+        setIsOneShotPayReady(false);
+      }
+    };
+
+    initOneShotPay();
+  }, []);
 
   const { data: products, isLoading } = useQuery<Product[]>({
     queryKey: ["/api/products"],
@@ -38,6 +76,28 @@ export default function Home() {
 
   const purchaseMutation = useMutation({
     mutationFn: async ({ productId, buyerAddress }: { productId: string; buyerAddress: string }) => {
+      if (oneShotPayClient && isOneShotPayReady && walletStatus?.isAuthenticated) {
+        try {
+          const response = await oneShotPayClient.x402Fetch(`/api/checkout/${productId}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ buyerAddress }),
+          });
+
+          if (!response.ok && response.status !== 402) {
+            const error = await response.json();
+            throw new Error(error.error || "Purchase failed");
+          }
+
+          return response.json();
+        } catch (e: any) {
+          if (e.message?.includes("User cancelled") || e.message?.includes("timeout")) {
+            throw e;
+          }
+          console.log("1ShotPay purchase failed, falling back:", e);
+        }
+      }
+
       const paymentPayload = {
         payload: {
           authorization: {
@@ -96,6 +156,40 @@ export default function Home() {
   const handlePurchaseClick = (product: Product) => {
     setPurchasingProduct(product);
     setShowWalletDialog(true);
+  };
+
+  const handleConnectWallet = async () => {
+    if (oneShotPayClient && isOneShotPayReady) {
+      try {
+        oneShotPayClient.show();
+        
+        const checkStatus = async () => {
+          try {
+            const status = await oneShotPayClient.getStatus();
+            if (status.isAuthenticated && status.accountAddress) {
+              setWalletAddress(status.accountAddress);
+              setWalletStatus(status);
+              oneShotPayClient.hide();
+              return true;
+            }
+          } catch (e) {
+            console.log("Status check failed:", e);
+          }
+          return false;
+        };
+        
+        const pollInterval = setInterval(async () => {
+          const connected = await checkStatus();
+          if (connected || !oneShotPayClient.getVisible()) {
+            clearInterval(pollInterval);
+          }
+        }, 1000);
+        
+        setTimeout(() => clearInterval(pollInterval), 60000);
+      } catch (e) {
+        console.log("Wallet connection failed:", e);
+      }
+    }
   };
 
   const handleConfirmPurchase = () => {
@@ -171,9 +265,26 @@ export default function Home() {
           <p className="font-groovy text-xl text-muted-foreground">
             The Grooviest NFT Dispensary on the Blockchain
           </p>
-          <p className="font-groovy text-sm text-muted-foreground mt-2">
-            x402 Payments on Base | NFTs on ApeChain
-          </p>
+          <div className="flex items-center justify-center gap-2 mt-4 flex-wrap">
+            <Badge variant="outline" className="font-groovy">
+              x402 Payments on Base
+            </Badge>
+            <Badge variant="outline" className="font-groovy">
+              NFTs on ApeChain
+            </Badge>
+            {isOneShotPayReady && (
+              <Badge className="bg-green-500/20 text-green-300 border-green-500/30 border font-groovy">
+                1ShotPay Ready
+              </Badge>
+            )}
+          </div>
+          {walletStatus?.isAuthenticated && walletStatus.accountAddress && (
+            <div className="mt-4">
+              <Badge className="bg-primary/20 text-primary border-primary/30 border font-mono text-xs">
+                Connected: {walletStatus.accountAddress.slice(0, 6)}...{walletStatus.accountAddress.slice(-4)}
+              </Badge>
+            </div>
+          )}
         </div>
       </header>
 
@@ -237,10 +348,13 @@ export default function Home() {
               x402 Protocol
             </Badge>
             <Badge variant="outline" className="font-groovy">
-              Base Mainnet
+              Base Mainnet (USDC)
             </Badge>
             <Badge variant="outline" className="font-groovy">
               ApeChain NFTs
+            </Badge>
+            <Badge variant="outline" className="font-groovy">
+              1ShotPay
             </Badge>
           </div>
           <p className="text-muted-foreground/60 font-groovy text-xs">
@@ -256,7 +370,11 @@ export default function Home() {
               Mint {purchasingProduct?.name}
             </DialogTitle>
             <DialogDescription className="font-groovy">
-              Enter your wallet address to receive your NFT on ApeChain.
+              {isOneShotPayReady 
+                ? "Connect your 1ShotPay wallet or enter an address to receive your NFT on ApeChain."
+                : "Enter your wallet address to receive your NFT on ApeChain."
+              }
+              <br />
               Payment: ${purchasingProduct?.price.toFixed(2)} USDC on Base.
             </DialogDescription>
           </DialogHeader>
@@ -274,9 +392,22 @@ export default function Home() {
                 </p>
               </div>
             </div>
+            
+            {isOneShotPayReady && (
+              <Button
+                variant="outline"
+                className="w-full font-groovy"
+                onClick={handleConnectWallet}
+                data-testid="button-connect-wallet"
+              >
+                <Wallet className="w-4 h-4 mr-2" />
+                {walletStatus?.isAuthenticated ? "Change Wallet" : "Connect 1ShotPay Wallet"}
+              </Button>
+            )}
+            
             <div>
               <label className="text-sm font-groovy text-muted-foreground mb-2 block">
-                Your Wallet Address (receives the NFT)
+                {isOneShotPayReady ? "Or enter wallet address manually:" : "Your Wallet Address (receives the NFT)"}
               </label>
               <Input
                 placeholder="0x..."

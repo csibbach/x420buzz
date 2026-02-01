@@ -1,0 +1,315 @@
+import Postmate, { ParentAPI } from "postmate";
+
+export type EVMAccountAddress = string;
+export type BigNumberString = string;
+export type UnixTimestamp = number;
+
+export enum ELocale {
+  English = "en",
+  Spanish = "es",
+  Turkish = "tr",
+}
+
+export interface ISignedERC3009TransferWithAuthorization {
+  from: EVMAccountAddress;
+  to: EVMAccountAddress;
+  value: BigNumberString;
+  validAfter: UnixTimestamp;
+  validBefore: UnixTimestamp;
+  nonce: string;
+  signature: string;
+}
+
+export interface IAuthenticationResult {
+  isAuthenticated: boolean;
+  accountAddress?: EVMAccountAddress;
+  username?: string;
+}
+
+interface IRPCWrapperReturn {
+  callbackNonce: number;
+  success: boolean;
+  result?: any;
+  error?: string;
+}
+
+const RPC_CALLBACK_EVENT = "rpcCallback";
+
+export class OneShotPayClient {
+  private child: ParentAPI | null = null;
+  private rpcNonce = 0;
+  private rpcCallbacks = new Map<number, (result: IRPCWrapperReturn) => void>();
+  private containerElement: HTMLElement | null = null;
+  private isVisible = false;
+
+  public isInitialized(): boolean {
+    return this.child !== null;
+  }
+
+  public async initialize(
+    elementId: string,
+    classListArray: string[] = [],
+    locale: ELocale = ELocale.English
+  ): Promise<void> {
+    const container = document.getElementById(elementId);
+    if (!container) {
+      throw new Error(`Element with ID "${elementId}" not found`);
+    }
+
+    const handshake = new Postmate({
+      container,
+      url: `https://1shotpay.com/${locale}/wallet`,
+      name: "wallet-iframe",
+      classListArray,
+    });
+
+    this.child = await handshake;
+    this.containerElement = container;
+
+    console.log("Handshake with 1ShotPay iframe complete.");
+
+    if (this.child.frame instanceof HTMLIFrameElement) {
+      this.child.frame.setAttribute(
+        "allow",
+        "publickey-credentials-get; publickey-credentials-create"
+      );
+    }
+
+    this.child.on(RPC_CALLBACK_EVENT, (data: string) => {
+      try {
+        const result: IRPCWrapperReturn = JSON.parse(data);
+        const callback = this.rpcCallbacks.get(result.callbackNonce);
+        if (callback) {
+          this.rpcCallbacks.delete(result.callbackNonce);
+          callback(result);
+        }
+      } catch (e) {
+        console.warn("Failed to parse RPC callback:", e);
+      }
+    });
+
+    this.child.on("closeFrame", () => {
+      this.hide();
+    });
+
+    this.child.on("registrationRequired", (url: string) => {
+      this.hide();
+      if (url) {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    });
+  }
+
+  private rpcCall<T>(
+    method: string,
+    params: object,
+    requireInteraction = false
+  ): Promise<T> {
+    return new Promise((resolve, reject) => {
+      if (!this.child) {
+        reject(new Error("Client not initialized"));
+        return;
+      }
+
+      const nonce = ++this.rpcNonce;
+
+      this.rpcCallbacks.set(nonce, (result) => {
+        if (result.success) {
+          resolve(result.result as T);
+        } else {
+          reject(new Error(result.error || "RPC call failed"));
+        }
+      });
+
+      if (requireInteraction) {
+        this.show();
+      }
+
+      this.child.call("rpcCall", JSON.stringify({
+        method,
+        params,
+        callbackNonce: nonce,
+      }));
+
+      setTimeout(() => {
+        if (this.rpcCallbacks.has(nonce)) {
+          this.rpcCallbacks.delete(nonce);
+          reject(new Error("RPC call timeout"));
+        }
+      }, 120000);
+    });
+  }
+
+  public async getStatus(): Promise<IAuthenticationResult> {
+    return this.rpcCall<IAuthenticationResult>("getStatus", {});
+  }
+
+  public async signIn(username: string): Promise<IAuthenticationResult> {
+    return this.rpcCall<IAuthenticationResult>("signIn", { username });
+  }
+
+  public async signOut(): Promise<void> {
+    return this.rpcCall<void>("signOut", {});
+  }
+
+  public async getAccountAddress(): Promise<EVMAccountAddress> {
+    const result = await this.rpcCall<{ accountAddress: EVMAccountAddress }>(
+      "getAccountAddress",
+      {}
+    );
+    return result.accountAddress;
+  }
+
+  public async getERC3009Signature(
+    recipient: string,
+    destinationAddress: EVMAccountAddress,
+    amount: BigNumberString,
+    validUntil: UnixTimestamp,
+    validAfter: UnixTimestamp
+  ): Promise<ISignedERC3009TransferWithAuthorization> {
+    return this.rpcCall<ISignedERC3009TransferWithAuthorization>(
+      "getERC3009Signature",
+      {
+        recipient,
+        destinationAddress,
+        amount,
+        validUntil,
+        validAfter,
+      },
+      true
+    );
+  }
+
+  public async x402Fetch(
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ): Promise<Response> {
+    const response = await fetch(input, init);
+
+    if (response.status !== 402) {
+      return response;
+    }
+
+    const requirements = await response.json();
+    
+    if (!requirements.accepts || requirements.accepts.length === 0) {
+      throw new Error("No payment options available");
+    }
+
+    const accept = requirements.accepts[0];
+    
+    if (accept.scheme !== "exact" || accept.network !== "base") {
+      throw new Error(`Unsupported payment scheme: ${accept.scheme}/${accept.network}`);
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+    const validAfter = now as UnixTimestamp;
+    const validUntil = (now + (accept.maxTimeoutSeconds || 300)) as UnixTimestamp;
+
+    const signature = await this.getERC3009Signature(
+      accept.description || "Payment",
+      accept.payTo as EVMAccountAddress,
+      accept.maxAmountRequired as BigNumberString,
+      validUntil,
+      validAfter
+    );
+
+    const paymentPayload = {
+      x402Version: 1,
+      scheme: "exact",
+      network: "base",
+      payload: {
+        authorization: {
+          from: signature.from,
+          to: signature.to,
+          value: signature.value,
+          validAfter: signature.validAfter.toString(),
+          validBefore: signature.validBefore.toString(),
+          nonce: signature.nonce,
+        },
+        token: accept.asset,
+        chainId: 8453,
+      },
+      signature: signature.signature,
+    };
+
+    const paymentHeader = btoa(JSON.stringify(paymentPayload));
+
+    const retryInit: RequestInit = {
+      ...init,
+      headers: {
+        ...((init?.headers as Record<string, string>) || {}),
+        "X-Payment": paymentHeader,
+        "Payment-Signature": paymentHeader,
+      },
+    };
+
+    return fetch(input, retryInit);
+  }
+
+  public show(): void {
+    if (!this.containerElement || !this.child?.frame) return;
+
+    const container = this.containerElement;
+    const frame = this.child.frame;
+
+    container.style.position = "fixed";
+    container.style.top = "0";
+    container.style.left = "0";
+    container.style.width = "100vw";
+    container.style.height = "100vh";
+    container.style.zIndex = "9999";
+    container.style.display = "flex";
+    container.style.justifyContent = "center";
+    container.style.alignItems = "center";
+    container.style.backgroundColor = "rgba(0, 0, 0, 0.5)";
+    container.classList.remove("hidden");
+
+    if (frame instanceof HTMLIFrameElement) {
+      frame.style.width = "400px";
+      frame.style.height = "600px";
+      frame.style.maxWidth = "95vw";
+      frame.style.maxHeight = "90vh";
+      frame.style.border = "none";
+      frame.style.borderRadius = "16px";
+      frame.style.boxShadow = "0 25px 50px -12px rgba(0, 0, 0, 0.25)";
+    }
+
+    this.isVisible = true;
+  }
+
+  public hide(): void {
+    if (!this.containerElement) return;
+
+    this.containerElement.style.display = "none";
+    this.containerElement.classList.add("hidden");
+    this.isVisible = false;
+  }
+
+  public getVisible(): boolean {
+    return this.isVisible;
+  }
+}
+
+let clientInstance: OneShotPayClient | null = null;
+
+export async function getOneShotPayClient(
+  elementId = "oneshotpay-wallet"
+): Promise<OneShotPayClient> {
+  if (clientInstance && clientInstance.isInitialized()) {
+    return clientInstance;
+  }
+
+  let container = document.getElementById(elementId);
+  if (!container) {
+    container = document.createElement("div");
+    container.id = elementId;
+    container.className = "hidden";
+    document.body.appendChild(container);
+  }
+
+  clientInstance = new OneShotPayClient();
+  await clientInstance.initialize(elementId, ["oneshotpay-iframe"], ELocale.English);
+  
+  return clientInstance;
+}
