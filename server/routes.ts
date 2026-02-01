@@ -3,6 +3,7 @@ import { createServer, type Server } from "http";
 import { products, type Product } from "@shared/schema";
 import { createFacilitatorConfig } from "@1shotapi/x402-facilitator";
 import { paymentMiddleware } from "x402-express";
+import { OneShotClient } from "@uxly/1shot-client";
 
 const NFT_CONTRACT_METHOD_ID = "8c250648-6d2a-4748-801d-aa3b23fe622d";
 const WALLET_ID = "015d0aa6-d6cf-4d84-8db7-164da6e3cd44";
@@ -124,6 +125,26 @@ export async function registerRoutes(
   return httpServer;
 }
 
+// Initialize 1Shot client
+let oneshotClient: OneShotClient | null = null;
+
+function getOneShotClient(): OneShotClient {
+  if (!oneshotClient) {
+    const apiKey = process.env.ONESHOT_API_KEY;
+    const apiSecret = process.env.ONESHOT_API_SECRET;
+    
+    if (!apiKey || !apiSecret) {
+      throw new Error("1ShotAPI credentials not configured");
+    }
+    
+    oneshotClient = new OneShotClient({
+      apiKey,
+      apiSecret,
+    });
+  }
+  return oneshotClient;
+}
+
 async function mintNFT(toAddress: string, imageUri: string): Promise<any> {
   const apiKey = process.env.ONESHOT_API_KEY;
   const apiSecret = process.env.ONESHOT_API_SECRET;
@@ -140,41 +161,29 @@ async function mintNFT(toAddress: string, imageUri: string): Promise<any> {
   }
 
   try {
-    // 1ShotAPI uses /contract-methods/{id}/execute endpoint
-    const response = await fetch(`https://api.1shotapi.com/v2/contract-methods/${NFT_CONTRACT_METHOD_ID}/execute`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-API-Key": apiKey,
-        "X-API-Secret": apiSecret,
-      },
-      body: JSON.stringify({
-        params: {
-          to: toAddress,
-          uri: imageUri,
-        },
-      }),
+    const client = getOneShotClient();
+    
+    console.log("[x420.buzz] Calling 1Shot contractMethods.execute with:", {
+      contractMethodId: NFT_CONTRACT_METHOD_ID,
+      params: { to: toAddress, uri: imageUri },
     });
     
-    console.log("[x420.buzz] Mint API response status:", response.status);
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error("[x420.buzz] 1ShotAPI mint error:", errorText);
-      return {
-        error: true,
-        message: `Mint request sent but got response: ${response.status}`,
-        toAddress,
-        imageUri,
-      };
-    }
-
-    const result = await response.json();
+    const result = await client.contractMethods.execute(
+      NFT_CONTRACT_METHOD_ID,
+      {
+        to: toAddress,
+        uri: imageUri,
+      },
+      {
+        memo: `x420.buzz NFT mint to ${toAddress}`,
+      }
+    );
+    
     console.log("[x420.buzz] NFT minted successfully:", result);
     return {
       success: true,
-      transactionHash: result.transactionHash,
-      tokenId: result.tokenId,
+      transactionHash: result.transactionHash || result.txHash,
+      status: result.status,
       ...result,
     };
   } catch (error: any) {
