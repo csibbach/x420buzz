@@ -88,20 +88,11 @@ export default function Home() {
     setIsPurchasing(true);
 
     try {
-      const container = document.getElementById("oneshotpay-wallet");
-      if (container) {
-        container.style.display = "block";
-      }
-      oneShotPayClient.show();
-
       const response = await oneShotPayClient.x402Fetch(`/api/purchase/${product.id}`, {
         method: "GET",
       });
 
       oneShotPayClient.hide();
-      if (container) {
-        container.style.display = "none";
-      }
 
       if (!response.ok) {
         const error = await response.json();
@@ -126,10 +117,6 @@ export default function Home() {
       console.error("Purchase error:", error);
       
       oneShotPayClient.hide();
-      const container = document.getElementById("oneshotpay-wallet");
-      if (container) {
-        container.style.display = "none";
-      }
 
       if (error.message?.includes("cancelled") || error.message?.includes("timeout")) {
         toast({

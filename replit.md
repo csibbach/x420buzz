@@ -97,7 +97,7 @@ app.use(
 - **Wallet ID**: `015d0aa6-d6cf-4d84-8db7-164da6e3cd44`
 - **NFT Contract Method ID**: `8c250648-6d2a-4748-801d-aa3b23fe622d`
 - **NFT Contract**: `0xE52d20090701F2261C9a435142BBCAd8332052cE`
-- **Recipient Address**: `0x544c715434b50563630ad6b2cae6f7296f3edaba`
+- **Recipient Address**: `0xdDA640F8896f035B1d02710C45D9b0eED3c55669`
 - **Chain**: ApeChain (chainId: 33139)
 
 ## Environment Variables Required
