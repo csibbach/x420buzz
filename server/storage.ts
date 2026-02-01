@@ -1,37 +1,37 @@
-import { type User, type InsertUser } from "@shared/schema";
+import { type Product, type Purchase, products } from "@shared/schema";
 import { randomUUID } from "crypto";
 
-// modify the interface with any CRUD methods
-// you might need
-
 export interface IStorage {
-  getUser(id: string): Promise<User | undefined>;
-  getUserByUsername(username: string): Promise<User | undefined>;
-  createUser(user: InsertUser): Promise<User>;
+  getProducts(): Promise<Product[]>;
+  getProduct(id: string): Promise<Product | undefined>;
+  createPurchase(purchase: Omit<Purchase, "id">): Promise<Purchase & { id: string }>;
+  getPurchases(): Promise<(Purchase & { id: string })[]>;
 }
 
 export class MemStorage implements IStorage {
-  private users: Map<string, User>;
+  private purchases: Map<string, Purchase & { id: string }>;
 
   constructor() {
-    this.users = new Map();
+    this.purchases = new Map();
   }
 
-  async getUser(id: string): Promise<User | undefined> {
-    return this.users.get(id);
+  async getProducts(): Promise<Product[]> {
+    return products;
   }
 
-  async getUserByUsername(username: string): Promise<User | undefined> {
-    return Array.from(this.users.values()).find(
-      (user) => user.username === username,
-    );
+  async getProduct(id: string): Promise<Product | undefined> {
+    return products.find((p) => p.id === id);
   }
 
-  async createUser(insertUser: InsertUser): Promise<User> {
+  async createPurchase(purchase: Omit<Purchase, "id">): Promise<Purchase & { id: string }> {
     const id = randomUUID();
-    const user: User = { ...insertUser, id };
-    this.users.set(id, user);
-    return user;
+    const newPurchase = { ...purchase, id };
+    this.purchases.set(id, newPurchase);
+    return newPurchase;
+  }
+
+  async getPurchases(): Promise<(Purchase & { id: string })[]> {
+    return Array.from(this.purchases.values());
   }
 }
 
