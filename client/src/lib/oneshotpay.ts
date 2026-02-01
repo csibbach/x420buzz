@@ -56,24 +56,43 @@ export class OneShotPayClient {
       throw new Error(`Element with ID "${elementId}" not found`);
     }
 
+    const iframeUrl = `https://1shotpay.com/${locale}/wallet`;
+    
+    const existingIframe = container.querySelector("iframe");
+    if (existingIframe) {
+      existingIframe.remove();
+    }
+
+    const observer = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes) {
+          if (node instanceof HTMLIFrameElement) {
+            node.setAttribute("allow", "publickey-credentials-get; publickey-credentials-create");
+            console.log("Added WebAuthn permissions to iframe via MutationObserver");
+          }
+        }
+      }
+    });
+    observer.observe(container, { childList: true });
+
     const handshake = new Postmate({
       container,
-      url: `https://1shotpay.com/${locale}/wallet`,
+      url: iframeUrl,
       name: "wallet-iframe",
       classListArray,
     });
 
     this.child = await handshake;
     this.containerElement = container;
-
-    console.log("Handshake with 1ShotPay iframe complete.");
+    
+    observer.disconnect();
 
     if (this.child.frame instanceof HTMLIFrameElement) {
-      this.child.frame.setAttribute(
-        "allow",
-        "publickey-credentials-get; publickey-credentials-create"
-      );
+      this.child.frame.setAttribute("allow", "publickey-credentials-get; publickey-credentials-create");
+      console.log("Verified WebAuthn permissions on iframe:", this.child.frame.getAttribute("allow"));
     }
+
+    console.log("Handshake with 1ShotPay iframe complete.");
 
     this.child.on(RPC_CALLBACK_EVENT, (data: string) => {
       try {
