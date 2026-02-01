@@ -3,9 +3,8 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
-import { Loader2, Sparkles, Leaf, Zap, Wallet, CheckCircle } from "lucide-react";
+import { Loader2, Sparkles, Leaf, Zap, Wallet, CheckCircle, ShoppingCart } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { OneShotPayClient, ELocale } from "@/lib/oneshotpay";
 import type { Product } from "@shared/schema";
@@ -14,6 +13,11 @@ interface PurchaseResult {
   success: boolean;
   message: string;
   product: Product;
+  payment: {
+    from: string;
+    amount: string;
+    network: string;
+  };
   nft: {
     contract: string;
     chain: string;
@@ -28,13 +32,12 @@ interface PurchaseResult {
 export default function Home() {
   const { toast } = useToast();
   const [purchasingProduct, setPurchasingProduct] = useState<Product | null>(null);
-  const [walletAddress, setWalletAddress] = useState("");
-  const [showWalletDialog, setShowWalletDialog] = useState(false);
   const [purchaseResult, setPurchaseResult] = useState<PurchaseResult | null>(null);
   const [showSuccessDialog, setShowSuccessDialog] = useState(false);
   const [oneShotPayClient, setOneShotPayClient] = useState<OneShotPayClient | null>(null);
   const [isOneShotPayReady, setIsOneShotPayReady] = useState(false);
   const [walletStatus, setWalletStatus] = useState<{ isAuthenticated: boolean; accountAddress?: string } | null>(null);
+  const [isPurchasing, setIsPurchasing] = useState(false);
 
   useEffect(() => {
     const initOneShotPay = async () => {
@@ -43,7 +46,7 @@ export default function Home() {
         if (!container) {
           container = document.createElement("div");
           container.id = "oneshotpay-wallet";
-          container.className = "hidden";
+          container.style.cssText = "position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 9999; display: none;";
           document.body.appendChild(container);
         }
 
@@ -55,14 +58,11 @@ export default function Home() {
         try {
           const status = await client.getStatus();
           setWalletStatus(status);
-          if (status.accountAddress) {
-            setWalletAddress(status.accountAddress);
-          }
         } catch (e) {
           console.log("Wallet status check failed:", e);
         }
       } catch (error) {
-        console.log("1ShotPay initialization failed, using fallback mode:", error);
+        console.log("1ShotPay initialization failed:", error);
         setIsOneShotPayReady(false);
       }
     };
@@ -74,140 +74,79 @@ export default function Home() {
     queryKey: ["/api/products"],
   });
 
-  const purchaseMutation = useMutation({
-    mutationFn: async ({ productId, buyerAddress }: { productId: string; buyerAddress: string }) => {
-      if (oneShotPayClient && isOneShotPayReady && walletStatus?.isAuthenticated) {
-        try {
-          const response = await oneShotPayClient.x402Fetch(`/api/checkout/${productId}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ buyerAddress }),
-          });
+  const handlePurchase = async (product: Product) => {
+    if (!oneShotPayClient || !isOneShotPayReady) {
+      toast({
+        title: "1ShotPay Not Ready",
+        description: "Please wait for the payment system to initialize.",
+        variant: "destructive",
+      });
+      return;
+    }
 
-          if (!response.ok && response.status !== 402) {
-            const error = await response.json();
-            throw new Error(error.error || "Purchase failed");
-          }
+    setPurchasingProduct(product);
+    setIsPurchasing(true);
 
-          return response.json();
-        } catch (e: any) {
-          if (e.message?.includes("User cancelled") || e.message?.includes("timeout")) {
-            throw e;
-          }
-          console.log("1ShotPay purchase failed, falling back:", e);
-        }
+    try {
+      const container = document.getElementById("oneshotpay-wallet");
+      if (container) {
+        container.style.display = "block";
+      }
+      oneShotPayClient.show();
+
+      const response = await oneShotPayClient.x402Fetch(`/api/purchase/${product.id}`, {
+        method: "GET",
+      });
+
+      oneShotPayClient.hide();
+      if (container) {
+        container.style.display = "none";
       }
 
-      const paymentPayload = {
-        payload: {
-          authorization: {
-            from: buyerAddress,
-            to: "0x544c715434b50563630ad6b2cae6f7296f3edaba",
-            value: Math.round((purchasingProduct?.price || 0.01) * 1000000).toString(),
-            validAfter: "0",
-            validBefore: (Math.floor(Date.now() / 1000) + 3600).toString(),
-            nonce: Math.floor(Math.random() * 1000000000).toString(),
-          },
-          token: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-          chainId: 8453,
-        },
-        signature: "0x" + "00".repeat(65),
-      };
-
-      const paymentHeaderValue = btoa(JSON.stringify(paymentPayload));
-
-      const response = await fetch(`/api/checkout/${productId}`, {
-        method: "POST",
-        headers: { 
-          "Content-Type": "application/json",
-          "X-Payment": paymentHeaderValue,
-        },
-        body: JSON.stringify({ buyerAddress }),
-      });
-      
-      if (!response.ok && response.status !== 402) {
+      if (!response.ok) {
         const error = await response.json();
         throw new Error(error.error || "Purchase failed");
       }
+
+      const data = await response.json() as PurchaseResult;
       
-      return response.json();
-    },
-    onSuccess: (data) => {
       if (data.success) {
         setPurchaseResult(data);
         setShowSuccessDialog(true);
-        setShowWalletDialog(false);
-        setPurchasingProduct(null);
+        
+        const status = await oneShotPayClient.getStatus();
+        setWalletStatus(status);
+        
         toast({
           title: "Far Out! NFT Minted!",
           description: `Your ${data.product.name} NFT is on its way!`,
         });
       }
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Bummer, man!",
-        description: error.message || "Something went wrong with your purchase.",
-        variant: "destructive",
-      });
-    },
-  });
-
-  const handlePurchaseClick = (product: Product) => {
-    setPurchasingProduct(product);
-    setShowWalletDialog(true);
-  };
-
-  const handleConnectWallet = async () => {
-    if (oneShotPayClient && isOneShotPayReady) {
-      try {
-        oneShotPayClient.show();
-        
-        const checkStatus = async () => {
-          try {
-            const status = await oneShotPayClient.getStatus();
-            if (status.isAuthenticated && status.accountAddress) {
-              setWalletAddress(status.accountAddress);
-              setWalletStatus(status);
-              oneShotPayClient.hide();
-              return true;
-            }
-          } catch (e) {
-            console.log("Status check failed:", e);
-          }
-          return false;
-        };
-        
-        const pollInterval = setInterval(async () => {
-          const connected = await checkStatus();
-          if (connected || !oneShotPayClient.getVisible()) {
-            clearInterval(pollInterval);
-          }
-        }, 1000);
-        
-        setTimeout(() => clearInterval(pollInterval), 60000);
-      } catch (e) {
-        console.log("Wallet connection failed:", e);
+    } catch (error: any) {
+      console.error("Purchase error:", error);
+      
+      oneShotPayClient.hide();
+      const container = document.getElementById("oneshotpay-wallet");
+      if (container) {
+        container.style.display = "none";
       }
-    }
-  };
 
-  const handleConfirmPurchase = () => {
-    if (!purchasingProduct || !walletAddress) return;
-    
-    if (!walletAddress.startsWith("0x") || walletAddress.length !== 42) {
-      toast({
-        title: "Invalid Address",
-        description: "Please enter a valid Ethereum address (0x...)",
-        variant: "destructive",
-      });
-      return;
+      if (error.message?.includes("cancelled") || error.message?.includes("timeout")) {
+        toast({
+          title: "Purchase Cancelled",
+          description: "No worries, come back when you're ready!",
+        });
+      } else {
+        toast({
+          title: "Bummer, man!",
+          description: error.message || "Something went wrong with your purchase.",
+          variant: "destructive",
+        });
+      }
+    } finally {
+      setIsPurchasing(false);
+      setPurchasingProduct(null);
     }
-    
-    purchaseMutation.mutate({ 
-      productId: purchasingProduct.id, 
-      buyerAddress: walletAddress 
-    });
   };
 
   const getStrainIcon = (strain: string) => {
@@ -281,7 +220,8 @@ export default function Home() {
           {walletStatus?.isAuthenticated && walletStatus.accountAddress && (
             <div className="mt-4">
               <Badge className="bg-primary/20 text-primary border-primary/30 border font-mono text-xs">
-                Connected: {walletStatus.accountAddress.slice(0, 6)}...{walletStatus.accountAddress.slice(-4)}
+                <Wallet className="w-3 h-3 mr-1" />
+                {walletStatus.accountAddress.slice(0, 6)}...{walletStatus.accountAddress.slice(-4)}
               </Badge>
             </div>
           )}
@@ -330,12 +270,21 @@ export default function Home() {
                 <Button
                   className="w-full font-display text-lg"
                   size="lg"
-                  onClick={() => handlePurchaseClick(product)}
-                  disabled={purchaseMutation.isPending}
+                  onClick={() => handlePurchase(product)}
+                  disabled={isPurchasing || !isOneShotPayReady}
                   data-testid={`button-buy-${product.id}`}
                 >
-                  <Wallet className="w-5 h-5 mr-2" />
-                  Mint NFT
+                  {isPurchasing && purchasingProduct?.id === product.id ? (
+                    <>
+                      <Loader2 className="w-5 h-5 mr-2 animate-spin" />
+                      Processing...
+                    </>
+                  ) : (
+                    <>
+                      <ShoppingCart className="w-5 h-5 mr-2" />
+                      Purchase
+                    </>
+                  )}
                 </Button>
               </CardContent>
             </Card>
@@ -362,90 +311,6 @@ export default function Home() {
           </p>
         </div>
       </main>
-
-      <Dialog open={showWalletDialog} onOpenChange={setShowWalletDialog}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="font-display text-2xl text-primary">
-              Mint {purchasingProduct?.name}
-            </DialogTitle>
-            <DialogDescription className="font-groovy">
-              {isOneShotPayReady 
-                ? "Connect your 1ShotPay wallet or enter an address to receive your NFT on ApeChain."
-                : "Enter your wallet address to receive your NFT on ApeChain."
-              }
-              <br />
-              Payment: ${purchasingProduct?.price.toFixed(2)} USDC on Base.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="flex items-center gap-2">
-              <img 
-                src={purchasingProduct?.image} 
-                alt={purchasingProduct?.name}
-                className="w-16 h-16 rounded-lg object-cover"
-              />
-              <div>
-                <p className="font-display text-lg">{purchasingProduct?.name}</p>
-                <p className="text-muted-foreground font-groovy text-sm">
-                  {purchasingProduct?.strain} • ${purchasingProduct?.price.toFixed(2)} USDC
-                </p>
-              </div>
-            </div>
-            
-            {isOneShotPayReady && (
-              <Button
-                variant="outline"
-                className="w-full font-groovy"
-                onClick={handleConnectWallet}
-                data-testid="button-connect-wallet"
-              >
-                <Wallet className="w-4 h-4 mr-2" />
-                {walletStatus?.isAuthenticated ? "Change Wallet" : "Connect 1ShotPay Wallet"}
-              </Button>
-            )}
-            
-            <div>
-              <label className="text-sm font-groovy text-muted-foreground mb-2 block">
-                {isOneShotPayReady ? "Or enter wallet address manually:" : "Your Wallet Address (receives the NFT)"}
-              </label>
-              <Input
-                placeholder="0x..."
-                value={walletAddress}
-                onChange={(e) => setWalletAddress(e.target.value)}
-                className="font-mono"
-                data-testid="input-wallet-address"
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button 
-              variant="outline" 
-              onClick={() => setShowWalletDialog(false)}
-              data-testid="button-cancel-purchase"
-            >
-              Cancel
-            </Button>
-            <Button 
-              onClick={handleConfirmPurchase}
-              disabled={purchaseMutation.isPending || !walletAddress}
-              data-testid="button-confirm-purchase"
-            >
-              {purchaseMutation.isPending ? (
-                <>
-                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                  Minting...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-4 h-4 mr-2" />
-                  Confirm Purchase
-                </>
-              )}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       <Dialog open={showSuccessDialog} onOpenChange={setShowSuccessDialog}>
         <DialogContent className="sm:max-w-md">
@@ -475,6 +340,10 @@ export default function Home() {
               </div>
               <div className="bg-muted/50 rounded-lg p-4 space-y-2">
                 <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground font-groovy">Payment</span>
+                  <span className="font-mono">{purchaseResult.payment.amount}</span>
+                </div>
+                <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground font-groovy">Chain</span>
                   <span className="font-mono">{purchaseResult.nft.chain}</span>
                 </div>
@@ -488,10 +357,11 @@ export default function Home() {
                     <span className="font-mono">{purchaseResult.nft.tokenId}</span>
                   </div>
                 )}
-                {purchaseResult.nft.simulated && (
-                  <Badge variant="outline" className="w-full justify-center mt-2">
-                    Demo Mode - Connect 1ShotAPI for real minting
-                  </Badge>
+                {purchaseResult.nft.transactionHash && (
+                  <div className="flex justify-between text-sm">
+                    <span className="text-muted-foreground font-groovy">Tx Hash</span>
+                    <span className="font-mono text-xs">{purchaseResult.nft.transactionHash.slice(0, 10)}...</span>
+                  </div>
                 )}
               </div>
             </div>

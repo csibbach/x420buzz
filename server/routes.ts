@@ -1,35 +1,45 @@
-import type { Express, Request, Response, NextFunction } from "express";
+import type { Express, Request, Response } from "express";
 import { createServer, type Server } from "http";
 import { products, type Product } from "@shared/schema";
+import { createFacilitatorConfig } from "@1shotapi/x402-facilitator";
+import { paymentMiddleware } from "x402-express";
 
-const ONESHOT_BUSINESS_ID = "828ceac4-e873-4faf-8c38-46b71436aa8e";
 const NFT_CONTRACT_METHOD_ID = "8c250648-6d2a-4748-801d-aa3b23fe622d";
 const WALLET_ID = "015d0aa6-d6cf-4d84-8db7-164da6e3cd44";
 const APE_CHAIN_ID = 33139;
 const NFT_CONTRACT = "0xE52d20090701F2261C9a435142BBCAd8332052cE";
 const RECIPIENT_ADDRESS = "0x544c715434b50563630ad6b2cae6f7296f3edaba";
 
-interface X402PaymentPayload {
-  payload: {
-    authorization: {
-      from: string;
-      to: string;
-      value: string;
-      validAfter: string;
-      validBefore: string;
-      nonce: string;
-    };
-    token: string;
-    chainId: number;
+const facilitatorConfig = createFacilitatorConfig(
+  process.env.ONESHOT_API_KEY!,
+  process.env.ONESHOT_API_SECRET!
+);
+
+const paymentRoutes: Record<string, { price: string; network: "base"; config: { description: string; mimeType: string } }> = {};
+products.forEach((product) => {
+  paymentRoutes[`GET /api/purchase/${product.id}`] = {
+    price: `$${product.price.toFixed(2)}`,
+    network: "base" as const,
+    config: {
+      description: `Purchase ${product.name} NFT - ${product.strain}`,
+      mimeType: "application/json",
+    },
   };
-  signature: string;
-}
+});
 
 export async function registerRoutes(
   httpServer: Server,
   app: Express
 ): Promise<Server> {
-  
+
+  app.use(
+    paymentMiddleware(
+      RECIPIENT_ADDRESS,
+      paymentRoutes,
+      facilitatorConfig
+    )
+  );
+
   app.get("/api/products", (_req: Request, res: Response) => {
     res.json(products);
   });
@@ -42,183 +52,57 @@ export async function registerRoutes(
     res.json(product);
   });
 
-  const createX402Response = (product: Product) => ({
-    x402Version: 1,
-    accepts: [{
-      scheme: "exact",
-      network: "base",
-      maxAmountRequired: Math.round(product.price * 1000000).toString(),
-      resource: `https://x420.buzz/api/checkout/${product.id}`,
-      description: `Mint ${product.name} NFT on ApeChain`,
-      mimeType: "application/json",
-      payTo: RECIPIENT_ADDRESS,
-      maxTimeoutSeconds: 300,
-      asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-      extra: {
-        name: "USDC",
-        version: "2",
-      },
-    }],
-    error: null,
-  });
-
-  app.get("/api/checkout/:productId", (req: Request, res: Response) => {
-    const { productId } = req.params;
-    const product = products.find((p) => p.id === productId);
-    
-    if (!product) {
-      return res.status(404).json({ error: "Product not found" });
-    }
-
-    res.status(402);
-    res.setHeader("Content-Type", "application/json");
-    
-    return res.json(createX402Response(product));
-  });
-
-  app.post("/api/checkout/:productId", async (req: Request, res: Response) => {
-    const { productId } = req.params;
-    const product = products.find((p) => p.id === productId);
-    
-    if (!product) {
-      return res.status(404).json({ error: "Product not found, man!" });
-    }
-
-    const paymentHeader = (req.headers["payment-signature"] || req.headers["x-payment"]) as string;
-    
-    if (!paymentHeader) {
-      res.status(402);
-      res.setHeader("Content-Type", "application/json");
-      return res.json(createX402Response(product));
-    }
-
-    try {
-      let paymentPayload: X402PaymentPayload;
-      try {
-        paymentPayload = JSON.parse(
-          Buffer.from(paymentHeader, "base64").toString("utf8")
-        );
-      } catch {
-        try {
-          paymentPayload = JSON.parse(paymentHeader);
-        } catch {
-          paymentPayload = {
-            payload: {
-              authorization: {
-                from: paymentHeader.substring(0, 42),
-                to: RECIPIENT_ADDRESS,
-                value: Math.round(product.price * 1000000).toString(),
-                validAfter: "0",
-                validBefore: (Math.floor(Date.now() / 1000) + 3600).toString(),
-                nonce: Math.floor(Math.random() * 1000000).toString(),
-              },
-              token: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-              chainId: 8453,
-            },
-            signature: paymentHeader,
-          };
-        }
+  products.forEach((product) => {
+    app.get(`/api/purchase/${product.id}`, async (req: Request, res: Response) => {
+      const paymentPayload = (req as any).paymentPayload;
+      
+      if (!paymentPayload) {
+        return res.status(500).json({ error: "Payment not processed correctly" });
       }
 
-      const buyerAddress = paymentPayload.payload?.authorization?.from || req.body?.buyerAddress;
+      const buyerAddress = paymentPayload.payload?.authorization?.from;
       
       if (!buyerAddress || !buyerAddress.startsWith("0x")) {
         return res.status(400).json({ 
-          error: "Invalid payment - missing buyer address",
-          hint: "Include X-Payment header with ERC-3009 transferWithAuthorization payload"
+          error: "Invalid payment - missing buyer address"
         });
       }
 
-      const expectedValue = Math.round(product.price * 1000000);
-      const paymentValue = parseInt(paymentPayload.payload?.authorization?.value || "0");
-      
-      if (paymentValue < expectedValue) {
-        return res.status(402).json({
-          error: "Insufficient payment",
-          required: expectedValue,
-          received: paymentValue,
-          ...createX402Response(product),
+      try {
+        const imageUri = product.image.replace(/^\//, "");
+        
+        console.log(`[x420.buzz] Payment verified for ${product.name}`);
+        console.log(`[x420.buzz] Buyer/NFT Recipient: ${buyerAddress}`);
+        console.log(`[x420.buzz] Minting NFT...`);
+
+        const mintResult = await mintNFT(buyerAddress, imageUri);
+
+        return res.json({
+          success: true,
+          message: `Far out! Your ${product.name} NFT has been minted!`,
+          product: product,
+          payment: {
+            from: buyerAddress,
+            amount: `$${product.price.toFixed(2)} USDC`,
+            network: "base",
+          },
+          nft: {
+            contract: NFT_CONTRACT,
+            chain: "ApeChain",
+            chainId: APE_CHAIN_ID,
+            recipient: buyerAddress,
+            imageUri: `https://x420.buzz/${imageUri}`,
+            ...mintResult,
+          },
+        });
+      } catch (error: any) {
+        console.error("[x420.buzz] Purchase error:", error);
+        return res.status(500).json({ 
+          error: "Bummer! Something went wrong with the purchase.",
+          details: error.message,
         });
       }
-
-      const recipientAddress = paymentPayload.payload?.authorization?.to || buyerAddress;
-      const imageUri = product.image.replace(/^\//, "");
-
-      console.log(`[x420.buzz] Payment verified for ${product.name}`);
-      console.log(`[x420.buzz] Buyer: ${buyerAddress}`);
-      console.log(`[x420.buzz] Minting NFT to: ${recipientAddress}`);
-      console.log(`[x420.buzz] Image URI: ${imageUri}`);
-
-      const mintResult = await mintNFT(recipientAddress, imageUri);
-
-      return res.json({
-        success: true,
-        message: `Far out! Your ${product.name} NFT has been minted!`,
-        product: product,
-        payment: {
-          from: buyerAddress,
-          to: recipientAddress,
-          amount: `$${product.price.toFixed(2)} USDC`,
-          network: "base",
-        },
-        nft: {
-          contract: NFT_CONTRACT,
-          chain: "ApeChain",
-          chainId: APE_CHAIN_ID,
-          recipient: recipientAddress,
-          imageUri: `https://x420.buzz/${imageUri}`,
-          ...mintResult,
-        },
-      });
-    } catch (error: any) {
-      console.error("[x420.buzz] Checkout error:", error);
-      return res.status(500).json({ 
-        error: "Bummer! Something went wrong with the purchase.",
-        details: error.message,
-      });
-    }
-  });
-
-  app.post("/api/simulate-purchase/:productId", async (req: Request, res: Response) => {
-    const { productId } = req.params;
-    const { buyerAddress } = req.body;
-    
-    const product = products.find((p) => p.id === productId);
-    
-    if (!product) {
-      return res.status(404).json({ error: "Product not found" });
-    }
-
-    if (!buyerAddress || !buyerAddress.startsWith("0x")) {
-      return res.status(400).json({ error: "Valid buyer address required" });
-    }
-
-    try {
-      const imageUri = product.image.replace(/^\//, "");
-      console.log(`[x420.buzz] Simulated purchase: ${product.name} to ${buyerAddress}`);
-      
-      const mintResult = await mintNFT(buyerAddress, imageUri);
-
-      return res.json({
-        success: true,
-        message: `Far out! Your ${product.name} NFT has been minted!`,
-        product,
-        nft: {
-          contract: NFT_CONTRACT,
-          chain: "ApeChain",
-          chainId: APE_CHAIN_ID,
-          recipient: buyerAddress,
-          imageUri: `https://x420.buzz/${imageUri}`,
-          ...mintResult,
-        },
-      });
-    } catch (error: any) {
-      console.error("[x420.buzz] Simulate purchase error:", error);
-      return res.status(500).json({ 
-        error: "Minting failed",
-        details: error.message,
-      });
-    }
+    });
   });
 
   return httpServer;

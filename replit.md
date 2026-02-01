@@ -6,28 +6,31 @@ x420.buzz is a hackathon project - an online NFT store with a 1960s psychedelic,
 ## Tech Stack
 - **Frontend**: React + TypeScript + Vite + TailwindCSS + shadcn/ui
 - **Backend**: Express.js + TypeScript
-- **Payments**: x402 protocol on Base mainnet (USDC) via 1ShotPay SDK
+- **Payments**: x402 protocol on Base mainnet (USDC) via 1ShotAPI x402 facilitator
 - **NFTs**: Minted on ApeChain via 1ShotAPI
 
 ## Key Features
 1. **Product Catalog**: 6 strains with funny names and psychedelic generated artwork
 2. **1ShotPay Integration**: Embedded wallet iframe for x402 passkey payments
-3. **x402 Checkout**: Payment-required endpoints for agent-compatible purchases
-4. **NFT Minting**: Each purchase mints an NFT on ApeChain via 1ShotAPI
+3. **x402 Facilitator**: Backend uses @1shotapi/x402-facilitator with paymentMiddleware
+4. **NFT Minting**: Each purchase mints an NFT to the buyer's address on ApeChain
 
 ## 1ShotPay Client Integration
 The frontend integrates the 1ShotPay client SDK for x402 payments:
 - `client/src/lib/oneshotpay.ts` - OneShotPayClient wrapper using Postmate for iframe communication
 - Initializes an iframe pointing to `https://1shotpay.com/{locale}/wallet`
+- Includes passkey credential permissions (`publickey-credentials-get; publickey-credentials-create`)
 - Supports `getERC3009Signature()` for EIP-3009 payment authorization
 - Supports `x402Fetch()` for automatic x402 payment handling
 
-### Flow
-1. User clicks "Mint NFT" on a product
-2. Dialog opens with option to "Connect 1ShotPay Wallet" or enter address manually
-3. If connected: Uses 1ShotPay `x402Fetch()` for real payment with ERC-3009 signature
-4. If not connected: Falls back to demo mode with simulated payment
-5. Backend validates payment and mints NFT via 1ShotAPI
+## Purchase Flow
+1. User clicks "Purchase" button on a product card
+2. 1ShotPay wallet opens directly (no popup dialog)
+3. `x402Fetch()` calls `/api/purchase/{productId}` which returns 402
+4. User authenticates and signs payment in 1ShotPay wallet
+5. Payment is verified by x402 middleware
+6. NFT is minted to `payload.authorization.from` (buyer's address) on ApeChain
+7. Success dialog shows with NFT details
 
 ## Product Catalog
 | Strain | Price | Type |
@@ -47,32 +50,50 @@ Returns list of all products
 ### GET /api/products/:id
 Returns single product by ID
 
-### GET /api/checkout/:productId
-Returns 402 Payment Required with x402 payment details:
+### GET /api/purchase/:productId
+x402-protected endpoint. Returns 402 Payment Required without valid payment.
+With valid payment (processed by x402 middleware), mints NFT to buyer.
+
+Response on success:
 ```json
 {
-  "x402Version": 1,
-  "accepts": [{
-    "scheme": "exact",
-    "network": "base",
-    "maxAmountRequired": "10000",
-    "payTo": "0x544c715434b50563630ad6b2cae6f7296f3edaba",
-    "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
-  }]
+  "success": true,
+  "message": "Far out! Your {name} NFT has been minted!",
+  "product": {...},
+  "payment": {
+    "from": "0x...",
+    "amount": "$0.01 USDC",
+    "network": "base"
+  },
+  "nft": {
+    "contract": "0xE52d20090701F2261C9a435142BBCAd8332052cE",
+    "chain": "ApeChain",
+    "recipient": "0x...",
+    "tokenId": "..."
+  }
 }
 ```
 
-### POST /api/checkout/:productId
-Complete purchase with x402 payment header
-- Header: `X-Payment` - Base64 encoded ERC-3009 transferWithAuthorization payload
-- On success, mints NFT on ApeChain to the buyer address
+## Backend x402 Configuration
+```typescript
+import { createFacilitatorConfig } from "@1shotapi/x402-facilitator";
+import { paymentMiddleware } from "x402-express";
 
-### POST /api/simulate-purchase/:productId
-Demo endpoint for testing without real payments
-- Body: `{ "buyerAddress": "0x..." }`
+const facilitatorConfig = createFacilitatorConfig(
+  process.env.ONESHOT_API_KEY!,
+  process.env.ONESHOT_API_SECRET!
+);
+
+app.use(
+  paymentMiddleware(
+    RECIPIENT_ADDRESS,
+    paymentRoutes,
+    facilitatorConfig
+  )
+);
+```
 
 ## 1ShotAPI Configuration
-- **Business ID**: `828ceac4-e873-4faf-8c38-46b71436aa8e`
 - **Wallet ID**: `015d0aa6-d6cf-4d84-8db7-164da6e3cd44`
 - **NFT Contract Method ID**: `8c250648-6d2a-4748-801d-aa3b23fe622d`
 - **NFT Contract**: `0xE52d20090701F2261C9a435142BBCAd8332052cE`
@@ -80,8 +101,8 @@ Demo endpoint for testing without real payments
 - **Chain**: ApeChain (chainId: 33139)
 
 ## Environment Variables Required
-- `ONESHOT_API_KEY` - 1ShotAPI API key (for real NFT minting)
-- `ONESHOT_API_SECRET` - 1ShotAPI API secret (for real NFT minting)
+- `ONESHOT_API_KEY` - 1ShotAPI API key
+- `ONESHOT_API_SECRET` - 1ShotAPI API secret
 
 ## Theme
 - 60s psychedelic, flower power, Grateful Dead aesthetic
@@ -99,25 +120,23 @@ client/
 │   ├── types/postmate.d.ts # TypeScript declarations
 │   └── App.tsx            # Router
 server/
-├── routes.ts          # API endpoints with x402
+├── routes.ts          # API endpoints with x402 middleware
 └── storage.ts         # In-memory storage
 shared/
 └── schema.ts          # Product types and data
 ```
 
 ## Recent Changes
-- Added 1ShotPay client SDK integration for x402 passkey payments
-- Implemented OneShotPayClient wrapper with Postmate for iframe communication
-- Added "Connect 1ShotPay Wallet" button in purchase dialog
-- Falls back to demo mode when not authenticated with 1ShotPay
-- Product catalog with 6 strains and generated artwork
-- x402 checkout endpoint for crypto payments
-- NFT minting integration via 1ShotAPI
+- Integrated x402 facilitator with @1shotapi/x402-facilitator and x402-express
+- Changed button text from "Mint NFT" to "Purchase"
+- Removed wallet address dialog - Purchase button opens 1ShotPay directly
+- NFT recipient is the buyer's address from payment authorization (payload.authorization.from)
+- Cleaned up API endpoints - using /api/purchase/:id for x402 payments
 
 ## Running the App
 The app runs on port 5000 with `npm run dev`
 
 ## Testing
-- E2E tests pass in demo mode (without 1ShotPay authentication)
+- E2E tests verify the purchase flow opens 1ShotPay wallet
 - Real x402 payments require user authentication with 1ShotPay passkey wallet
-- Real NFT minting requires ONESHOT_API_KEY and ONESHOT_API_SECRET
+- Real NFT minting uses 1ShotAPI with configured credentials
