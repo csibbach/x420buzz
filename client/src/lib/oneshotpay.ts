@@ -107,32 +107,41 @@ export class OneShotPayClient {
   ): Promise<T> {
     return new Promise((resolve, reject) => {
       if (!this.child) {
+        console.error("[rpcCall] Client not initialized");
         reject(new Error("Client not initialized"));
         return;
       }
 
       const nonce = ++this.rpcNonce;
+      console.log(`[rpcCall] Method: ${method}, nonce: ${nonce}, requireInteraction: ${requireInteraction}`);
+      console.log(`[rpcCall] Params:`, params);
 
       this.rpcCallbacks.set(nonce, (result) => {
+        console.log(`[rpcCall] Callback received for nonce ${nonce}:`, result);
         if (result.success) {
           resolve(result.result as T);
         } else {
+          console.error(`[rpcCall] RPC error:`, result.error);
           reject(new Error(result.error || "RPC call failed"));
         }
       });
 
       if (requireInteraction) {
+        console.log("[rpcCall] Showing wallet for interaction...");
         this.show();
       }
 
-      this.child.call("rpcCall", JSON.stringify({
+      const rpcPayload = JSON.stringify({
         method,
         params,
         callbackNonce: nonce,
-      }));
+      });
+      console.log("[rpcCall] Sending to iframe:", rpcPayload);
+      this.child.call("rpcCall", rpcPayload);
 
       setTimeout(() => {
         if (this.rpcCallbacks.has(nonce)) {
+          console.error(`[rpcCall] Timeout for nonce ${nonce}`);
           this.rpcCallbacks.delete(nonce);
           reject(new Error("RPC call timeout"));
         }
@@ -184,19 +193,23 @@ export class OneShotPayClient {
     input: RequestInfo | URL,
     init?: RequestInit
   ): Promise<Response> {
+    console.log("[x402Fetch] Starting fetch to:", input);
     const response = await fetch(input, init);
 
+    console.log("[x402Fetch] Response status:", response.status);
     if (response.status !== 402) {
       return response;
     }
 
     const requirements = await response.json();
+    console.log("[x402Fetch] Payment requirements:", requirements);
     
     if (!requirements.accepts || requirements.accepts.length === 0) {
       throw new Error("No payment options available");
     }
 
     const accept = requirements.accepts[0];
+    console.log("[x402Fetch] Payment accept:", accept);
     
     if (accept.scheme !== "exact" || accept.network !== "base") {
       throw new Error(`Unsupported payment scheme: ${accept.scheme}/${accept.network}`);
@@ -206,6 +219,15 @@ export class OneShotPayClient {
     const validAfter = now as UnixTimestamp;
     const validUntil = (now + (accept.maxTimeoutSeconds || 300)) as UnixTimestamp;
 
+    console.log("[x402Fetch] Requesting ERC3009 signature...");
+    console.log("[x402Fetch] Params:", {
+      description: accept.description || "Payment",
+      payTo: accept.payTo,
+      amount: accept.maxAmountRequired,
+      validUntil,
+      validAfter,
+    });
+
     const signature = await this.getERC3009Signature(
       accept.description || "Payment",
       accept.payTo as EVMAccountAddress,
@@ -213,6 +235,7 @@ export class OneShotPayClient {
       validUntil,
       validAfter
     );
+    console.log("[x402Fetch] Got signature:", signature);
 
     const paymentPayload = {
       x402Version: 1,
