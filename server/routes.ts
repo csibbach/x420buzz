@@ -140,7 +140,8 @@ async function mintNFT(toAddress: string, imageUri: string): Promise<any> {
   }
 
   try {
-    const response = await fetch("https://api.1shotapi.com/v2/contract-methods/execute", {
+    // 1ShotAPI uses /contract-methods/{id}/execute endpoint
+    const response = await fetch(`https://api.1shotapi.com/v2/contract-methods/${NFT_CONTRACT_METHOD_ID}/execute`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -148,14 +149,14 @@ async function mintNFT(toAddress: string, imageUri: string): Promise<any> {
         "X-API-Secret": apiSecret,
       },
       body: JSON.stringify({
-        contractMethodId: NFT_CONTRACT_METHOD_ID,
-        walletId: WALLET_ID,
         params: {
           to: toAddress,
           uri: imageUri,
         },
       }),
     });
+    
+    console.log("[x420.buzz] Mint API response status:", response.status);
 
     if (!response.ok) {
       const errorText = await response.text();
