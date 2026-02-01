@@ -1,4 +1,4 @@
-import Postmate, { ParentAPI } from "postmate";
+import Postmate, { ParentAPI } from "./postmate";
 
 export type EVMAccountAddress = string;
 export type BigNumberString = string;
@@ -63,36 +63,16 @@ export class OneShotPayClient {
       existingIframe.remove();
     }
 
-    const observer = new MutationObserver((mutations) => {
-      for (const mutation of mutations) {
-        for (const node of mutation.addedNodes) {
-          if (node instanceof HTMLIFrameElement) {
-            node.setAttribute("allow", "publickey-credentials-get; publickey-credentials-create");
-            console.log("Added WebAuthn permissions to iframe via MutationObserver");
-          }
-        }
-      }
-    });
-    observer.observe(container, { childList: true });
-
-    const handshake = new Postmate({
+    this.child = await Postmate.create({
       container,
       url: iframeUrl,
       name: "wallet-iframe",
       classListArray,
     });
-
-    this.child = await handshake;
     this.containerElement = container;
-    
-    observer.disconnect();
-
-    if (this.child.frame instanceof HTMLIFrameElement) {
-      this.child.frame.setAttribute("allow", "publickey-credentials-get; publickey-credentials-create");
-      console.log("Verified WebAuthn permissions on iframe:", this.child.frame.getAttribute("allow"));
-    }
 
     console.log("Handshake with 1ShotPay iframe complete.");
+    console.log("WebAuthn permissions on iframe:", this.child.frame.getAttribute("allow"));
 
     this.child.on(RPC_CALLBACK_EVENT, (data: string) => {
       try {
