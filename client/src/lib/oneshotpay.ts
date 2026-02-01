@@ -238,14 +238,29 @@ export class OneShotPayClient {
       validAfter,
     });
 
-    const signature = await this.getERC3009Signature(
+    const signatureResult = await this.getERC3009Signature(
       accept.description || "Payment",
       accept.payTo as EVMAccountAddress,
       accept.maxAmountRequired as BigNumberString,
       validUntil,
       validAfter
     );
-    console.log("[x402Fetch] Got signature:", signature);
+    console.log("[x402Fetch] Got signature result:", JSON.stringify(signatureResult, null, 2));
+
+    // Handle different possible field names from SDK
+    const sig = signatureResult as any;
+    const sigValidAfter = sig.validAfter ?? sig.valid_after ?? validAfter;
+    const sigValidBefore = sig.validBefore ?? sig.validUntil ?? sig.valid_before ?? sig.valid_until ?? validUntil;
+    
+    console.log("[x402Fetch] Parsed signature fields:", {
+      from: sig.from,
+      to: sig.to,
+      value: sig.value,
+      validAfter: sigValidAfter,
+      validBefore: sigValidBefore,
+      nonce: sig.nonce,
+      signature: sig.signature,
+    });
 
     const paymentPayload = {
       x402Version: 1,
@@ -253,17 +268,17 @@ export class OneShotPayClient {
       network: "base",
       payload: {
         authorization: {
-          from: signature.from,
-          to: signature.to,
-          value: signature.value,
-          validAfter: signature.validAfter.toString(),
-          validBefore: signature.validBefore.toString(),
-          nonce: signature.nonce,
+          from: sig.from,
+          to: sig.to,
+          value: sig.value,
+          validAfter: String(sigValidAfter),
+          validBefore: String(sigValidBefore),
+          nonce: sig.nonce,
         },
         token: accept.asset,
         chainId: 8453,
       },
-      signature: signature.signature,
+      signature: sig.signature,
     };
 
     const paymentHeader = btoa(JSON.stringify(paymentPayload));
