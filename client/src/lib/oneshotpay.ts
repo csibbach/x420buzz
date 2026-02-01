@@ -247,8 +247,9 @@ export class OneShotPayClient {
     );
     console.log("[x402Fetch] Got signature result:", JSON.stringify(signatureResult, null, 2));
 
-    // Handle different possible field names from SDK
-    const sig = signatureResult as any;
+    // The SDK returns {transfer: {...}} - extract the transfer object
+    const rawSig = signatureResult as any;
+    const sig = rawSig.transfer ?? rawSig;
     const sigValidAfter = sig.validAfter ?? sig.valid_after ?? validAfter;
     const sigValidBefore = sig.validBefore ?? sig.validUntil ?? sig.valid_before ?? sig.valid_until ?? validUntil;
     
